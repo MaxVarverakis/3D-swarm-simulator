@@ -4,6 +4,7 @@
 #include <thread>
 #include <iomanip>
 #include <chrono>
+#include <atomic>
 
 // set priority
 #include <unistd.h>
@@ -47,11 +48,11 @@ const float height { 800.0f };
 
 
 // project-specific settings
-constexpr std::size_t DIM { 3 };
+constexpr std::size_t DIM { 2 };
 
 const float L { 100.0f };
 const float shape_scale { DIM == 3 ? 1.0f : 0.5f };
-const unsigned int numObjs { 100 };
+const unsigned int numObjs { 160 };
 
 float v_magnitude { 1.0f };
 float DT { 1.0f / v_magnitude };
@@ -514,22 +515,115 @@ int main()
 
         std::cout << "Thread count: " << num_threads << '\n';
 
-        std::vector<float> etas{0.0f, 0.1f, 1.0f};
-        std::vector<float> gammas{0.0f, 1.0f, 2.0f, 2.5f, 3.0f};
-        #pragma omp parallel for collapse(2) schedule(dynamic)
-        for (std::size_t i = 0; i < etas.size(); ++i)
-        {
-            for (std::size_t j = 0; j < gammas.size(); ++j)
-            {
-                // Force each simulation run to execute single-threaded internally 
-                // to prevent nested thread explosion
-                omp_set_num_threads(1);
-                
-                std::cout << gammas.size() * i + j + 1 << '\n';
+        const std::size_t n_incs { 30 };
+        const std::size_t n_grid = n_incs + 1; // +1 to hit right endpoint
+        const std::size_t n_runs = 31; // odd for easy median
+        std::vector<float> all_alphas(n_grid * n_grid * n_runs, 0.0);
 
-                Utilities::parallelSims<2>(
-                    L, shape_scale, rd(), etas[i], gammas[j], 
-                    v_magnitude, numObjs, DT, static_cast<unsigned int>(1e5)
+        // interlude, for tracking progress
+        const std::size_t total_runs = n_grid * n_grid * n_runs;
+        const std::size_t print_every = std::max<std::size_t>(1, total_runs / 100); // every ~1%
+        std::atomic<std::size_t> completed{0};
+        // ok, now back to regularly scheduled program
+
+        const float deta { 1.0f / static_cast<float>(n_incs) }; // eta in [0,1]
+        const float dgamma { 6.0f / static_cast<float>(n_incs) }; // gamma in [0,6]
+
+        float t_end { 1e5 };
+        float t_start { t_end / 4 };
+        const std::size_t record_start { static_cast<std::size_t>(t_start) };
+        const std::size_t record_end { static_cast<std::size_t>(t_end) };
+        const std::size_t N { (record_end - record_start) };
+
+        // disable nested parallelism
+        // to make sure each simulation uses 1 thread internally
+        omp_set_max_active_levels(1);
+
+        #pragma omp parallel for collapse(3) schedule(dynamic)
+        for (std::size_t i = 0; i < n_grid; ++i)
+        {
+            for (std::size_t j = 0; j < n_grid; ++j)
+            {
+                for (std::size_t n = 0; n < n_runs; ++n)
+                {
+                    std::size_t flat_idx = (i * n_grid + j) * n_runs + n;
+
+                    Swarm<DIM> swarm(
+                        L, shape_scale,
+                        flat_idx, // use as independent seed
+                        static_cast<float>(i) * deta,
+                        static_cast<float>(j) * dgamma,
+                        v_magnitude,
+                        numObjs,
+                        1 // number of threads
+                    );
+                    swarm.BC = false;
+                    
+                    while (swarm.currentFrame < record_start+1)
+                    {
+                        swarm.update(DT);
+                    }
+
+                    // reset regression components
+                    double sum_x = 0.0, sum_y = 0.0, sum_xx = 0.0, sum_xy = 0.0;
+                    for (std::size_t step = record_start + 1; step < record_end + 1; ++step)
+                    {
+                        // this order is important because <r^2> is calculated
+                        // inside the update loop right before positions actually update for the next step
+                        // so really <r^2> at currentFrame = i is for step i-1
+                        double x = static_cast<double>(std::log(static_cast<float>(step)));
+                        double y = static_cast<double>(swarm.log_r_var);
+
+                        sum_x  += x;
+                        sum_y  += y;
+                        sum_xx += x * x;
+                        sum_xy += x * y;
+
+                        swarm.update(DT);
+                    }
+                    
+                    double denom = N * sum_xx - sum_x * sum_x;
+                    all_alphas[flat_idx] = static_cast<float>((N * sum_xy - sum_x * sum_y) / denom);
+
+                    std::size_t done = ++completed;
+                    if (done % print_every == 0 || done == total_runs)
+                    {
+                        #pragma omp critical
+                        {
+                            float pct = 100.0f * static_cast<float>(done) / static_cast<float>(total_runs);
+                            std::cout << '\r' << "Progress: " << done << "/" << total_runs
+                                    << " (" << std::fixed << std::setprecision(1) << pct << "%)"
+                                    << std::flush;
+                        }
+                    }
+                }
+            }
+        }
+        std::cout << '\n';
+
+        // MAKE SURE DIRECTORY IS CREATED FIRST
+        std::string fname = "/Users/max/UCLA/Research/Codes/Data/JF2026_Fig3_Gamma_Eta_phase_diagram_open_BC/data";
+        std::ofstream outFile = Utilities::openFile(fname);
+        Utilities::addLineAlreadyOpen(outFile, "eta", "gamma", "alpha");
+
+        // post process and export data
+        for (std::size_t i = 0; i < n_grid; ++i)
+        {
+            for (std::size_t j = 0; j < n_grid; ++j)
+            {
+                // find median without sorting `n_runs` alphas for each (gamma, eta)
+                std::size_t base = (i * n_grid + j) * n_runs;
+                auto begin = all_alphas.begin() + base;
+                auto mid   = begin + (n_runs / 2); // int division truncates, so 31 / 2 = 15
+
+                std::nth_element(begin, mid, begin + n_runs);
+                float alpha_median = *mid;
+
+                Utilities::addLineAlreadyOpen(
+                    outFile,
+                    static_cast<float>(i) * deta,
+                    static_cast<float>(j) * dgamma,
+                    alpha_median
                 );
             }
         }

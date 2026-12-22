@@ -45,7 +45,7 @@ void Utilities::parallelSims(float L, float scale, uint32_t seed, float eta, flo
 
     std::string gamma_string = std::format("{:.1f}", swarm.gamma);
     std::string eta_string = std::format("{:.1f}", swarm.eta);
-    std::string front_path = "/Users/max/UCLA/Research/Codes/Data/<path>/";
+    std::string front_path = "/Users/max/UCLA/Research/Codes/Data/JF2026_Fig2_Gamma_Eta_sweep_open_BC/";
 
     std::string md_path { front_path + "meta_data_g_" + gamma_string + "_eta_" + eta_string };
     std::string d_path { front_path + "swarm_data_g_" + gamma_string + "_eta_" + eta_string };

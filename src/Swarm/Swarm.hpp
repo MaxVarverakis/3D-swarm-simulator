@@ -25,6 +25,9 @@ struct Swarm
     uint32_t master_seed;
 
     std::vector<vec> positions, headings;
+    std::vector<vec> numerator_D;
+    std::vector<float> denominator_D;
+    float x_cm, y_cm, r_var, log_r_var;
 
     unsigned int numThreads;
 
@@ -45,6 +48,9 @@ struct Swarm
     {
         positions.reserve(numParticles);
         headings.reserve(numParticles);
+        
+        numerator_D.assign(numParticles, vec(0.0f));
+        denominator_D.assign(numParticles, 0.0f);
 
         initThreadData(num_threads);
 
@@ -168,24 +174,25 @@ struct Swarm
         // `headings` contains unit vectors \hat{v}
         vec& vhat = headings[pID];
 
-        vec numerator(0.0f);
-        float denominator = 0.0f;
+        // vec numerator(0.0f);
+        // float denominator = 0.0f;
 
         // calculate weighted mean field vector D
-        for (unsigned int i = 0; i < positions.size(); ++i)
+        for (unsigned int i = pID + 1; i < positions.size(); ++i)
         {
-            if (i != pID)
-            {
-                vec delta = positions[i] - position;
-                // shortestDistance(delta); // only needed for periodic BCs
-                float d = (gamma == 0.0f) ? 1.0f : 1.0f / powf(glm::length(delta), gamma);
+            vec delta = positions[i] - position;
+            // shortestDistance(delta); // only needed for periodic BCs
+            float d = (gamma == 0.0f) ? 1.0f : powf(glm::dot(delta, delta), -0.5f * gamma);
 
-                numerator   += delta * d;
-                denominator += d;
-            }
+            numerator_D[pID]   += delta * d;
+            denominator_D[pID] += d;
+            
+            // also true for particle i, with negative delta
+            numerator_D[i]   -= delta * d;
+            denominator_D[i] += d;
         }
 
-        vec D = numerator / denominator;
+        vec D = numerator_D[pID] / denominator_D[pID];
 
         // perform vector rejection
         vhat += PI / L * ( D - glm::dot(D, vhat) * vhat );
@@ -239,20 +246,39 @@ struct Swarm
     {
         uint32_t frameHash = Utilities::hash32(static_cast<uint32_t>(currentFrame) + 0x85ebca6bu); // from MurmurHash3 
 
-        #pragma omp parallel for schedule(guided)
+        float x_cm = 0.0f;
+        float y_cm = 0.0f;
+        float r_var = 0.0f;
+
+        std::fill(numerator_D.begin(), numerator_D.end(), vec(0.0f));
+        std::fill(denominator_D.begin(), denominator_D.end(), 0.0f);
+
+        // turn off parallel here if doing the reciprocal numerator/denominator accumulation for D calc
+        // #pragma omp parallel for schedule(guided) reduction(+:x_cm, y_cm)
         for (std::size_t i = 0; i < static_cast<std::size_t>(positions.size()); ++i)
         {
             unsigned int idx = static_cast<unsigned int>(i);
+            
             mfSense(idx, frameHash);
             // tradSense(idx, frameHash);
-        }
 
-        #pragma omp parallel for schedule(static, 256)
+            x_cm += positions[i].x;
+            y_cm += positions[i].y;
+        }
+        x_cm /= positions.size();
+        y_cm /= positions.size();
+
+        #pragma omp parallel for schedule(static, 256) reduction(+:r_var)
         for (std::size_t i = 0; i < static_cast<std::size_t>(positions.size()); ++i)
         {
+            float dx = positions[i].x - x_cm;
+            float dy = positions[i].y - y_cm;
+            r_var += dx * dx + dy * dy;
+
             unsigned int idx = static_cast<unsigned int>(i);
             updateParticle(idx, dt);
         }
+        log_r_var = std::log(r_var) - std::log(positions.size());
 
         currentFrame++;
     }

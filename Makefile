@@ -1,7 +1,8 @@
 # Compiler and flags
 SANITIZERS = 
 CXX = /opt/homebrew/opt/llvm/bin/clang++
-CXXFLAGS = -fcolor-diagnostics -fansi-escape-codes -g -pedantic-errors -Wall -Weffc++ -Wextra -Wconversion -Wsign-conversion -fopenmp -std=c++23 -O3 -arch arm64 -MMD -MP
+CXXFLAGS = -fcolor-diagnostics -fansi-escape-codes -g -pedantic-errors -Wall -Weffc++ -Wextra -Wconversion -Wsign-conversion -fopenmp -std=c++23 -O3 -mcpu=native -flto -arch arm64 -MMD -MP $(SANITIZERS)
+# CXXFLAGS = -fcolor-diagnostics -fansi-escape-codes -g -pedantic-errors -Wall -Weffc++ -Wextra -Wconversion -Wsign-conversion -fopenmp -std=c++23 -O3 -arch arm64 -MMD -MP
 
 # Include paths
 INCLUDES = -Isrc -I/Users/max/OpenGL_Framework/src -I/opt/homebrew/Cellar/sdl2/2.32.10/include -I/opt/homebrew/Cellar/sdl2/2.32.10/include/sdl2 -I/opt/homebrew/Cellar/glew/2.3.1/include -I/opt/homebrew/Cellar/glm/1.0.3/include -I/Users/max/OpenGL_Framework/vendor/imgui -I/Users/max/OpenGL_Framework/vendor/imgui/backends
